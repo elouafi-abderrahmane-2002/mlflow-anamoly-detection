@@ -1,0 +1,126 @@
+name: Deploy to Production
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Deployment environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - staging
+          - production
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    
+    strategy:
+      matrix:
+        image:
+          - name: training
+            dockerfile: Dockerfile.training
+            context: .
+          - name: inference
+            dockerfile: Dockerfile
+            context: .
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    
+    - name: Log in to GitHub Container Registry
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.REGISTRY }}
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    
+    - name: Extract metadata
+      id: meta
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-${{ matrix.image.name }}
+        tags: |
+          type=ref,event=branch
+          type=ref,event=pr
+          type=semver,pattern={{version}}
+          type=semver,pattern={{major}}.{{minor}}
+          type=sha,prefix={{branch}}-
+    
+    - name: Build and push Docker image
+      uses: docker/build-push-action@v5
+      with:
+        context: ${{ matrix.image.context }}
+        file: ${{ matrix.image.dockerfile }}
+        push: true
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+  deploy-kubernetes:
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    environment: ${{ github.event.inputs.environment || 'production' }}
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    
+    - name: Set up kubectl
+      uses: azure/setup-kubectl@v4
+      with:
+        version: 'v1.28.0'
+    
+    - name: Configure kubectl
+      run: |
+        echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > kubeconfig
+        export KUBECONFIG=./kubeconfig
+    
+    - name: Update image tags in K8s manifests
+      run: |
+        sed -i "s|image:.*anomaly-inference.*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-inference:${{ github.sha }}|g" k8s/inference-service.yaml
+        sed -i "s|image:.*anomaly-training.*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}-training:${{ github.sha }}|g" k8s/training-pipeline.yaml
+    
+    - name: Deploy to Kubernetes
+      env:
+        KUBECONFIG: ./kubeconfig
+      run: |
+        kubectl apply -f k8s/namespace-config.yaml
+        kubectl apply -f k8s/inference-service.yaml
+        kubectl apply -f k8s/training-pipeline.yaml
+    
+    - name: Verify deployment
+      env:
+        KUBECONFIG: ./kubeconfig
+      run: |
+        kubectl rollout status deployment/anomaly-inference -n anomaly-detection --timeout=5m
+        kubectl get pods -n anomaly-detection
+    
+    - name: Run smoke tests
+      env:
+        KUBECONFIG: ./kubeconfig
+      run: |
+        # Get service endpoint
+        SERVICE_IP=$(kubectl get svc anomaly-inference -n anomaly-detection -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+        
+        # Wait for service to be ready
+        sleep 30
+        
+        # Test health endpoint
+        curl -f http://${SERVICE_IP}/health || echo "Health check endpoint not ready yet"

@@ -1,0 +1,71 @@
+# Dockerfile.training - For Spark-based feature engineering and training
+
+FROM python:3.11-bookworm AS builder
+
+WORKDIR /app
+
+# Install Java 17 for Spark
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openjdk-17-jdk \
+    build-essential \
+    gcc \
+    g++ \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy requirements and install Python dependencies
+COPY requirements.txt .
+RUN pip install --user --no-cache-dir -r requirements.txt && \
+    pip install --user --no-cache-dir pyspark==3.5.0
+
+# Runtime stage
+FROM python:3.11-bookworm
+
+WORKDIR /app
+
+# Install Java runtime for Spark
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openjdk-17-jre \
+    libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy Python packages from builder
+COPY --from=builder /root/.local /root/.local
+
+# Set environment variables
+ENV PATH=/root/.local/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
+    SPARK_HOME=/root/.local/lib/python3.11/site-packages/pyspark
+
+# Copy application code
+COPY data/ /app/data/
+COPY train.py /app/
+COPY generate_features.py /app/
+COPY requirements.txt /app/
+
+# Create entrypoint script
+RUN cat > /app/entrypoint.sh << 'EOF'
+#!/bin/bash
+set -e
+
+echo "Starting training pipeline..."
+echo "Python version: $(python --version)"
+echo "Java version: $(java -version 2>&1 | head -1)"
+
+# Generate features with Spark if data exists
+if [ -f "/app/creditcard.csv" ] || [ "$USE_SYNTHETIC_DATA" = "true" ]; then
+    echo "[1/2] Generating features..."
+    python /app/data/features.py || echo "Warning: Feature generation failed, using cached data"
+fi
+
+# Train models
+echo "[2/2] Training models..."
+python /app/train.py
+
+echo "✓ Training pipeline completed"
+EOF
+
+RUN chmod +x /app/entrypoint.sh
+
+ENTRYPOINT ["/app/entrypoint.sh"]

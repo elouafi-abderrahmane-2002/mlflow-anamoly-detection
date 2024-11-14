@@ -1,0 +1,133 @@
+# Docker Compose for local development and testing
+
+version: '3.9'
+
+services:
+  # MLflow Tracking Server
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.9.0
+    container_name: mlflow-server
+    ports:
+      - "5000:5000"
+    command: mlflow server --host 0.0.0.0 --port 5000
+    volumes:
+      - mlflow-storage:/mlflow
+    environment:
+      MLFLOW_BACKEND_STORE_URI: file:///mlflow
+    networks:
+      - anomaly-detection
+
+  # PostgreSQL for MLflow backend (optional, for production)
+  postgres:
+    image: postgres:15-alpine
+    container_name: postgres-mlflow
+    environment:
+      POSTGRES_DB: mlflow
+      POSTGRES_USER: mlflow
+      POSTGRES_PASSWORD: mlflow-password
+    volumes:
+      - postgres-storage:/var/lib/postgresql/data
+    networks:
+      - anomaly-detection
+    profiles:
+      - production
+
+  # Inference Service
+  inference:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: inference-service
+    ports:
+      - "8000:8000"
+    environment:
+      MLFLOW_TRACKING_URI: "http://mlflow:5000"
+      PORT: "8000"
+      WORKERS: "2"
+    depends_on:
+      - mlflow
+    volumes:
+      - ./mlruns:/app/mlruns
+      - ./features.parquet:/app/features.parquet
+    networks:
+      - anomaly-detection
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Training Service (runs on demand)
+  training:
+    build:
+      context: .
+      dockerfile: Dockerfile.training
+    container_name: training-service
+    environment:
+      MLFLOW_TRACKING_URI: "http://mlflow:5000"
+      DATA_PATH: "/app/creditcard.csv"
+      OUTPUT_PATH: "/app/features.parquet"
+      USE_SYNTHETIC_DATA: "true"
+    depends_on:
+      - mlflow
+    volumes:
+      - ./mlruns:/app/mlruns
+      - ./features.parquet:/app/features.parquet
+      - ./data:/app/data
+    networks:
+      - anomaly-detection
+    profiles:
+      - training
+
+  # Kafka for streaming (optional, for real-time pipeline)
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka-broker
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    depends_on:
+      - zookeeper
+    networks:
+      - anomaly-detection
+    profiles:
+      - streaming
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+    networks:
+      - anomaly-detection
+    profiles:
+      - streaming
+
+  # Prometheus for metrics (optional)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-storage:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    networks:
+      - anomaly-detection
+    profiles:
+      - monitoring
+
+networks:
+  anomaly-detection:
+    driver: bridge
+
+volumes:
+  mlflow-storage:
+  postgres-storage:
+  prometheus-storage:

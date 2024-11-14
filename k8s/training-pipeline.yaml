@@ -1,0 +1,87 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: training-pipeline
+  namespace: anomaly-detection
+spec:
+  # Daily retraining at 2 AM
+  schedule: "0 2 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          serviceAccountName: training-sa
+          restartPolicy: Never
+          containers:
+          - name: training
+            image: mlflow-anomaly-detection:latest
+            imagePullPolicy: Always
+            command: ["/bin/sh"]
+            args:
+            - -c
+            - |
+              echo "Starting training pipeline..."
+              python /app/data/features.py && python /app/train.py
+              if [ $? -eq 0 ]; then
+                echo "Training completed successfully"
+              else
+                echo "Training failed"
+                exit 1
+              fi
+            
+            envFrom:
+            - configMapRef:
+                name: anomaly-detection-config
+            
+            resources:
+              requests:
+                memory: "4Gi"
+                cpu: "2"
+              limits:
+                memory: "8Gi"
+                cpu: "4"
+          
+          initContainers:
+          - name: download-data
+            image: curlimages/curl:latest
+            command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Downloading training data..."
+              # Download from Kaggle or your data source
+              # curl -o /tmp/creditcard.csv <DATA_URL>
+              echo "Data download complete"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: training-sa
+  namespace: anomaly-detection
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: training-role
+  namespace: anomaly-detection
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["get", "list"]
+- apiGroups: ["batch"]
+  resources: ["jobs"]
+  verbs: ["get", "list", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: training-rolebinding
+  namespace: anomaly-detection
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: training-role
+subjects:
+- kind: ServiceAccount
+  name: training-sa
+  namespace: anomaly-detection

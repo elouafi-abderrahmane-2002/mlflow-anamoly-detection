@@ -1,0 +1,124 @@
+# Example: IoT Sensor Data Anomaly Detection
+# Copy to config.yaml and customize for your sensor dataset
+
+project:
+  name: "iot-anomaly-detection"
+  description: "Detect anomalies in IoT sensor measurements"
+  version: "1.0.0"
+
+dataset:
+  type: "csv"
+  path: "data/sensor-data.csv"
+  experiment_name: "iot-anomaly-detection"
+  adapter: "adapters.dataset_adapter.CSVDatasetAdapter"
+  settings:
+    header: true
+    sep: ","
+    infer_schema: true
+    train_test_split: 0.8
+    random_seed: 42
+
+features:
+  engine: "spark"
+  output_path: "features.parquet"
+  
+  extractors:
+    - name: "temperature_standardization"
+      class: "feature_extractors.extractors.AmountStandardizer"
+      params:
+        column: "temperature"
+    
+    - name: "humidity_standardization"
+      class: "feature_extractors.extractors.AmountStandardizer"
+      params:
+        column: "humidity"
+    
+    - name: "pressure_moving_average"
+      class: "feature_extractors.extractors.MovingAverageExtractor"
+      params:
+        column: "pressure"
+        window_size: 10
+  
+  feature_columns:
+    - "temperature"
+    - "humidity"
+    - "pressure"
+    - "voltage"
+  
+  target_column: "anomaly"
+
+training:
+  mlflow_tracking_uri: "http://localhost:5001"
+  random_seed: 42
+  
+  models:
+    - name: "isolation_forest"
+      class: "models.implementations.IsolationForestModel"
+      enabled: true
+      params:
+        n_estimators: 100
+        contamination: 0.02
+        random_state: 42
+      validation:
+        metric: "roc_auc"
+        threshold: 0.85
+    
+    - name: "autoencoder"
+      class: "models.implementations.AutoencoderModel"
+      enabled: true
+      params:
+        epochs: 100
+        batch_size: 32
+        learning_rate: 0.001
+        hidden_dim: 16
+        latent_dim: 4
+      validation:
+        metric: "roc_auc"
+        threshold: 0.88
+
+inference:
+  port: 8080
+  workers: 4
+  model_selection: "best"
+  default_threshold: 0.5
+  cache:
+    enabled: true
+    ttl_seconds: 3600
+  performance:
+    target_latency_ms: 50
+    target_throughput_txn_per_sec: 5000
+
+streaming:
+  enabled: true
+  brokers: "kafka:9092"
+  topics:
+    input: "sensor_data"
+    output: "sensor_anomalies"
+  group_id: "iot-anomaly-group"
+  batch_size: 64
+  batch_timeout_ms: 1000
+
+kubernetes:
+  enabled: false
+  namespace: "iot-anomaly"
+  image: "your-registry/iot-anomaly-detection:latest"
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "256Mi"
+    limits:
+      cpu: "1000m"
+      memory: "1024Mi"
+  replicas:
+    min: 2
+    max: 8
+    target_cpu_utilization: 70
+    target_memory_utilization: 80
+
+logging:
+  level: "INFO"
+  format: "json"
+
+monitoring:
+  prometheus_enabled: true
+  metrics_port: 9090

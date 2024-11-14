@@ -1,0 +1,105 @@
+# Example: Using Synthetic Data for Testing/Development
+# Copy to config.yaml to use generated synthetic anomaly data
+
+project:
+  name: "anomaly-detection-framework"
+  description: "Synthetic data for testing and development"
+  version: "1.0.0"
+
+dataset:
+  type: "csv"
+  path: "synthetic"
+  experiment_name: "synthetic-test"
+  adapter: "adapters.dataset_adapter.SyntheticDatasetAdapter"
+  settings:
+    n_samples: 10000
+    n_features: 5
+    anomaly_fraction: 0.01
+    random_seed: 42
+
+features:
+  engine: "spark"
+  output_path: "features.parquet"
+  
+  extractors:
+    - name: "standardization"
+      class: "feature_extractors.extractors.AmountStandardizer"
+      params:
+        column: "feature_0"
+    
+    - name: "percentile"
+      class: "feature_extractors.extractors.PercentileExtractor"
+      params:
+        column: "feature_1"
+  
+  feature_columns:
+    - "feature_0"
+    - "feature_1"
+    - "feature_2"
+    - "feature_3"
+    - "feature_4"
+  
+  target_column: "anomaly"
+
+training:
+  mlflow_tracking_uri: "http://localhost:5001"
+  random_seed: 42
+  
+  models:
+    - name: "isolation_forest"
+      class: "models.implementations.IsolationForestModel"
+      enabled: true
+      params:
+        n_estimators: 50
+        contamination: 0.01
+        random_state: 42
+      validation:
+        metric: "roc_auc"
+        threshold: 0.80
+
+inference:
+  port: 8080
+  workers: 2
+  model_selection: "best"
+  default_threshold: 0.5
+  cache:
+    enabled: true
+    ttl_seconds: 3600
+  performance:
+    target_latency_ms: 100
+    target_throughput_txn_per_sec: 1000
+
+streaming:
+  enabled: false
+  brokers: "localhost:9092"
+  topics:
+    input: "transactions"
+    output: "anomalies"
+  group_id: "anomaly-group"
+  batch_size: 32
+  batch_timeout_ms: 5000
+
+kubernetes:
+  enabled: false
+  namespace: "anomaly-detection"
+  image: "your-registry/anomaly-detection:latest"
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "2000m"
+      memory: "2048Mi"
+  replicas:
+    min: 1
+    max: 3
+    target_cpu_utilization: 70
+    target_memory_utilization: 80
+
+logging:
+  level: "DEBUG"
+  format: "json"
+
+monitoring:
+  prometheus_enabled: false
+  metrics_port: 9090

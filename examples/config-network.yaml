@@ -1,0 +1,112 @@
+# Example: Network Traffic Anomaly Detection
+# Copy to config.yaml and customize for your network dataset
+
+project:
+  name: "network-anomaly-detection"
+  description: "Detect anomalies in network traffic patterns"
+  version: "1.0.0"
+
+dataset:
+  type: "csv"
+  path: "data/network-traffic.csv"
+  experiment_name: "network-anomaly-detection"
+  adapter: "adapters.dataset_adapter.CSVDatasetAdapter"
+  settings:
+    header: true
+    sep: ","
+    infer_schema: true
+    train_test_split: 0.8
+    random_seed: 42
+
+features:
+  engine: "spark"
+  output_path: "features.parquet"
+  
+  extractors:
+    - name: "standardization"
+      class: "feature_extractors.extractors.AmountStandardizer"
+      params:
+        column: "bytes_sent"
+    
+    - name: "velocity"
+      class: "feature_extractors.extractors.VelocityExtractor"
+      params:
+        time_column: "timestamp"
+        partition_column: "source_ip"
+    
+    - name: "moving_average"
+      class: "feature_extractors.extractors.MovingAverageExtractor"
+      params:
+        column: "bytes_recv"
+        window_size: 5
+  
+  feature_columns:
+    - "bytes_sent"
+    - "bytes_recv"
+    - "packets"
+    - "duration"
+  
+  target_column: "is_anomaly"
+
+training:
+  mlflow_tracking_uri: "http://localhost:5001"
+  random_seed: 42
+  
+  models:
+    - name: "isolation_forest"
+      class: "models.implementations.IsolationForestModel"
+      enabled: true
+      params:
+        n_estimators: 150
+        contamination: 0.005
+        random_state: 42
+      validation:
+        metric: "roc_auc"
+        threshold: 0.88
+
+inference:
+  port: 8080
+  workers: 4
+  model_selection: "best"
+  default_threshold: 0.5
+  cache:
+    enabled: true
+    ttl_seconds: 3600
+  performance:
+    target_latency_ms: 100
+    target_throughput_txn_per_sec: 1000
+
+streaming:
+  enabled: false
+  brokers: "localhost:9092"
+  topics:
+    input: "network_traffic"
+    output: "network_anomalies"
+  group_id: "network-anomaly-group"
+  batch_size: 32
+  batch_timeout_ms: 5000
+
+kubernetes:
+  enabled: false
+  namespace: "network-anomaly"
+  image: "your-registry/network-anomaly-detection:latest"
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "2000m"
+      memory: "2048Mi"
+  replicas:
+    min: 3
+    max: 10
+    target_cpu_utilization: 70
+    target_memory_utilization: 80
+
+logging:
+  level: "INFO"
+  format: "json"
+
+monitoring:
+  prometheus_enabled: false
+  metrics_port: 9090

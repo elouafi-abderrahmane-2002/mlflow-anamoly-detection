@@ -1,0 +1,186 @@
+# Anomaly Detection Pipeline Configuration
+# This file defines the dataset, features, models, and deployment settings
+# Modify this file to adapt the pipeline to your own dataset
+
+project:
+  name: "anomaly-detection-framework"
+  description: "Modular anomaly detection pipeline (Credit Card Fraud example)"
+  version: "1.0.0"
+
+# ============ DATASET CONFIGURATION ============
+dataset:
+  # Type: 'csv', 'parquet', 'kafka', 'custom'
+  type: "csv"
+  
+  # Path to dataset file (or connection string for databases)
+  path: "data/creditcard.csv"
+  
+  # Name for MLflow experiment
+  experiment_name: "credit-card-fraud-detection"
+  
+  # Adapter class to use for data loading (implements DatasetAdapter interface)
+  adapter: "adapters.csv_adapter.CSVDatasetAdapter"
+  
+  # Dataset-specific settings
+  settings:
+    # For CSV adapter
+    header: true
+    sep: ","
+    infer_schema: true
+    
+    # Data split
+    train_test_split: 0.8
+    random_seed: 42
+
+# ============ FEATURE ENGINEERING ============
+features:
+  # Spark or local processing
+  engine: "spark"
+  
+  # Output path for processed features
+  output_path: "features.parquet"
+  
+  # Feature extractors to apply (order matters)
+  extractors:
+    - name: "standardization"
+      class: "feature_extractors.standardization.AmountStandardizer"
+      params:
+        column: "Amount"
+    
+    - name: "velocity"
+      class: "feature_extractors.velocity.VelocityExtractor"
+      params:
+        time_column: "Time"
+        partition_column: "Class"
+    
+    - name: "moving_average"
+      class: "feature_extractors.moving_average.MovingAverageExtractor"
+      params:
+        column: "Amount"
+        window_size: 5
+  
+  # Columns to keep in final feature set
+  feature_columns:
+    - "amt_z"
+    - "time_since_last"
+    - "amt_ma_5"
+  
+  # Target variable column
+  target_column: "Class"
+
+# ============ MODEL TRAINING ============
+training:
+  # MLflow tracking URI
+  mlflow_tracking_uri: "http://localhost:5001"
+  
+  # Random seed for reproducibility
+  random_seed: 42
+  
+  # Models to train (can train multiple in parallel)
+  models:
+    # Isolation Forest model
+    - name: "isolation_forest"
+      class: "models.isolation_forest_model.IsolationForestModel"
+      enabled: true
+      params:
+        n_estimators: 100
+        contamination: 0.001
+        random_state: 42
+      
+      # Validation settings
+      validation:
+        metric: "roc_auc"
+        threshold: 0.85
+    
+    # Autoencoder model
+    - name: "autoencoder"
+      class: "models.autoencoder_model.AutoencoderModel"
+      enabled: true
+      params:
+        epochs: 100
+        batch_size: 32
+        learning_rate: 0.001
+        hidden_dim: 16
+        latent_dim: 8
+      
+      validation:
+        metric: "roc_auc"
+        threshold: 0.90
+
+# ============ INFERENCE SERVICE ============
+inference:
+  # Service port
+  port: 8080
+  
+  # Number of workers
+  workers: 4
+  
+  # Model selection strategy: "best", "latest", "specific"
+  model_selection: "best"
+  
+  # If model_selection is "specific", provide run_id
+  model_run_id: ""
+  
+  # Default anomaly threshold (0-1)
+  default_threshold: 0.5
+  
+  # Cache settings
+  cache:
+    enabled: true
+    ttl_seconds: 3600
+  
+  # Performance targets
+  performance:
+    target_latency_ms: 100
+    target_throughput_txn_per_sec: 1000
+
+# ============ STREAMING (KAFKA) ============
+streaming:
+  enabled: false
+  
+  brokers: "localhost:9092"
+  
+  topics:
+    input: "transactions"
+    output: "anomalies"
+  
+  # Consumer group ID
+  group_id: "anomaly-detection-group"
+  
+  # Batch processing
+  batch_size: 32
+  batch_timeout_ms: 5000
+
+# ============ KUBERNETES DEPLOYMENT ============
+kubernetes:
+  enabled: false
+  
+  namespace: "anomaly-detection"
+  
+  # Docker image
+  image: "your-registry/anomaly-detection:latest"
+  
+  # Resource requests/limits
+  resources:
+    requests:
+      cpu: "500m"
+      memory: "512Mi"
+    limits:
+      cpu: "2000m"
+      memory: "2048Mi"
+  
+  # Replica settings
+  replicas:
+    min: 3
+    max: 10
+    target_cpu_utilization: 70
+    target_memory_utilization: 80
+
+# ============ LOGGING & MONITORING ============
+logging:
+  level: "INFO"
+  format: "json"
+
+monitoring:
+  prometheus_enabled: false
+  metrics_port: 9090
