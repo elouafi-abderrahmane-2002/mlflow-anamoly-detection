@@ -1,230 +1,214 @@
-# Anomaly Detection Framework
+# 📡 Pipeline Détection d'Anomalies — MLflow + Isolation Forest + FastAPI
 
-A modular, production-ready framework for building real-time anomaly detection systems on any dataset. Switch from credit card fraud to network intrusions to IoT sensors with configuration changes only—no code modifications needed.
+Un modèle de détection d'anomalies qui marche en notebook, c'est bien.
+Un modèle traçable, versionné, déployé en API avec un historique complet
+des expériences et une procédure de promotion Staging → Production, c'est utile.
 
-## What It Does
+Ce projet implémente un framework modulaire de détection d'anomalies avec
+MLflow pour la traçabilité complète et FastAPI pour le serving en production
+avec une latence inférieure à 100ms.
 
-Train and deploy anomaly detection models on any dataset through simple YAML configuration:
+---
 
-- **Dataset Agnostic**: CSV, Parquet, Kafka, databases, or custom data sources
-- **Configuration-Driven**: Switch datasets and models via `config.yaml`—zero code changes
-- **Composable Pipeline**: Mix-and-match feature extractors and algorithms
-- **Production Ready**: FastAPI inference (<100ms), MLflow tracking, Kubernetes deployment
-- **Scalable**: Horizontal pod autoscaling, Kafka streaming, batch processing
-
-## Architecture
+## Architecture MLOps
 
 ```
-Your Data Source → Dataset Adapter → Feature Extractors → Models → MLflow → API/Stream
+  Données brutes
+  (CSV, capteurs IoT, logs, signaux auto...)
+          │
+          │  Preprocessing + Feature Engineering
+          ▼
+  ┌──────────────────────────────────────────────────┐
+  │                  Training Pipeline               │
+  │               (train.py + config.yaml)           │
+  │                                                  │
+  │  ┌──────────────┐    ┌────────────────────────┐  │
+  │  │ Dataset      │    │  MLflow Tracking       │  │
+  │  │ Adapter      │    │                        │  │
+  │  │              │    │  mlflow.log_param()    │  │
+  │  │ Feature      │    │  mlflow.log_metric()   │  │
+  │  │ Extractors   │    │  mlflow.log_artifact() │  │
+  │  │              │    │  mlflow.sklearn.log_   │  │
+  │  │ Isolation    │    │    model()             │  │
+  │  │ Forest       │    │                        │  │
+  │  └──────────────┘    └────────────────────────┘  │
+  └──────────────────────────────────────────────────┘
+          │
+          │  mlflow models promote
+          ▼
+  ┌──────────────────────────────────────────────────┐
+  │                 Model Registry                   │
+  │                                                  │
+  │  Version 1 → Staging                            │
+  │  Version 2 → Production  ← actif                │
+  │  Version 3 → Archived                           │
+  └──────────────────────────────────────────────────┘
+          │
+          │  mlflow.pyfunc.load_model()
+          ▼
+  ┌──────────────────────────────────────────────────┐
+  │              FastAPI Inference Server            │
+  │                                                  │
+  │  POST /predict  → { score: 0.87, anomaly: true } │
+  │  GET  /health   → { status: "ok", model: "v2" }  │
+  │  GET  /metrics  → { latency_p99: "94ms", ... }  │
+  │                                                  │
+  │  Latence p99 : < 100ms                          │
+  └──────────────────────────────────────────────────┘
 ```
 
-Modular layers:
-1. **Dataset Adapters** - Pluggable data loading
-2. **Feature Extractors** - Composable feature engineering  
-3. **Model Factory** - Multi-model training (Isolation Forest, Autoencoder, custom)
-4. **MLflow** - Experiment tracking and model registry
-5. **Inference** - REST API and Kafka streaming
-6. **Deployment** - Docker, Kubernetes with HPA
+---
 
-## Quick Start
+## Training avec traçabilité MLflow complète
+
+```python
+import mlflow
+import mlflow.sklearn
+from sklearn.ensemble import IsolationForest
+from sklearn.metrics import roc_auc_score
+import yaml, json
+
+def train(config_path: str = "config.yaml"):
+    with open(config_path) as f:
+        cfg = yaml.safe_load(f)
+
+    # Chargement et preprocessing des données
+    X_train, X_test, y_test = load_and_split(cfg)
+
+    mlflow.set_experiment(cfg['experiment_name'])
+
+    with mlflow.start_run(run_name=f"isolation_forest_{cfg['version']}"):
+
+        # Logguer les hyperparamètres
+        mlflow.log_params({
+            "n_estimators":  cfg['model']['n_estimators'],
+            "max_samples":   cfg['model']['max_samples'],
+            "contamination": cfg['model']['contamination'],
+            "dataset":       cfg['data']['source']
+        })
+
+        # Entraînement
+        model = IsolationForest(
+            n_estimators  = cfg['model']['n_estimators'],   # 100
+            max_samples   = cfg['model']['max_samples'],    # 256
+            contamination = cfg['model']['contamination'],  # 0.05
+            random_state  = 42
+        )
+        model.fit(X_train)
+
+        # Évaluation
+        scores    = model.decision_function(X_test)
+        auc_score = roc_auc_score(y_test, scores)
+
+        # Logguer les métriques
+        mlflow.log_metrics({
+            "roc_auc":   round(auc_score, 4),
+            "threshold": float(model.offset_)
+        })
+
+        # Enregistrer le modèle dans le registry
+        mlflow.sklearn.log_model(
+            model,
+            "model",
+            registered_model_name="anomaly-detector"
+        )
+
+        print(f"ROC-AUC: {auc_score:.4f} | Run ID: {mlflow.active_run().info.run_id}")
+```
+
+---
+
+## Promotion Staging → Production
+
+```python
+from mlflow.tracking import MlflowClient
+
+client = MlflowClient()
+
+# Voir toutes les versions
+for mv in client.search_model_versions("name='anomaly-detector'"):
+    print(f"v{mv.version} → {mv.current_stage} | ROC-AUC: {mv.tags.get('roc_auc')}")
+
+# Promouvoir la version 3 en production
+client.transition_model_version_stage(
+    name    = "anomaly-detector",
+    version = 3,
+    stage   = "Production"
+)
+
+# Archiver l'ancienne version
+client.transition_model_version_stage(
+    name    = "anomaly-detector",
+    version = 2,
+    stage   = "Archived"
+)
+```
+
+---
+
+## API FastAPI — serving < 100ms
+
+```python
+from fastapi import FastAPI
+import mlflow.pyfunc
+import pandas as pd
+import time
+
+app   = FastAPI()
+model = mlflow.pyfunc.load_model("models:/anomaly-detector/Production")
+
+@app.post("/predict")
+async def predict(features: dict):
+    start = time.time()
+
+    df    = pd.DataFrame([features])
+    score = model.predict(df)[0]            # -1 = anomalie, 1 = normal
+    raw   = model._model_impl.decision_function(df)[0]
+
+    latency_ms = (time.time() - start) * 1000
+
+    return {
+        "anomaly":    bool(score == -1),
+        "score":      float(raw),            # score de confiance
+        "latency_ms": round(latency_ms, 2)
+    }
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "model": "anomaly-detector/Production"}
+```
+
+---
+
+## Docker + déploiement
 
 ```bash
-# 1. Setup
-git clone <repo> && cd anomaly-detection-framework
-python -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-
-# 2. Choose dataset config
-cp examples/config-network.yaml config.yaml  # or use default config.yaml
-
-# 3. Train & serve
+# Démarrer MLflow UI + API
 mlflow server --backend-store-uri ./mlruns --port 5001 &
-python data/features.py
-python train.py
-python serve.py
+uvicorn serve:app --host 0.0.0.0 --port 8080 &
 
-# 4. Test
+# Test rapide
 curl -X POST http://localhost:8080/predict \
-  -d '{"transaction_id": "tx_001", "features": {"amt_z": 0.5, "time_since_last": 10, "amt_ma_5": 100}}'
+  -H "Content-Type: application/json" \
+  -d '{"feature_1": 2.3, "feature_2": -0.8, "feature_3": 5.1}'
+
+# → {"anomaly": true, "score": -0.23, "latency_ms": 47.3}
 ```
 
-See **[QUICKSTART.md](QUICKSTART.md)** for detailed setup.
+---
 
-## Configuration
+## Ce que j'ai appris
 
-Customize via `config.yaml`:
+Le paramètre `contamination` d'Isolation Forest est le plus critique et le moins
+intuitif. Il définit la proportion attendue d'anomalies dans les données d'entraînement.
+Trop bas : le modèle ne détecte presque rien. Trop haut : trop de faux positifs.
+Sur des données automobiles réelles (fiabilité, cohérence de valeur), cette proportion
+est rarement connue à l'avance — ce qui justifie de faire tourner plusieurs runs MLflow
+avec différentes valeurs de `contamination` et de comparer les ROC-AUC pour choisir.
 
-```yaml
-dataset:
-  type: "csv"
-  path: "data/creditcard.csv"
+C'est exactement le cas d'usage pour lequel MLflow experiment tracking a été conçu.
 
-features:
-  extractors:
-    - {name: "standardization", class: "feature_extractors.extractors.AmountStandardizer"}
-    - {name: "velocity", class: "feature_extractors.extractors.VelocityExtractor"}
+---
 
-training:
-  models:
-    - {name: "isolation_forest", class: "models.implementations.IsolationForestModel"}
-    - {name: "autoencoder", class: "models.implementations.AutoencoderModel"}
-
-inference:
-  port: 8080
-  default_threshold: 0.5
-```
-
-**Pre-built configs** in `examples/`:
-- `config-network.yaml` — Network intrusion detection
-- `config-iot.yaml` — IoT sensor anomalies
-- `config-synthetic.yaml` — Testing with generated data
-
-## Features
-
-| Component | Description |
-|-----------|-------------|
-| **Dataset Adapters** | CSV, Parquet, Kafka, synthetic, custom sources |
-| **Feature Extractors** | Standardization, velocity, moving averages, percentiles, custom |
-| **Models** | Isolation Forest, Autoencoder, easily extendable |
-| **Inference API** | REST endpoints, batch processing, <100ms latency |
-| **Experiment Tracking** | MLflow integration, model versioning, artifacts |
-| **Deployment** | Docker Compose, Kubernetes with HPA, Kafka streaming |
-| **Monitoring** | MLflow UI, health checks, metrics endpoints |
-
-## API Examples
-
-**Single prediction:**
-```bash
-POST /predict
-{
-  "transaction_id": "tx_001",
-  "features": {"amt_z": 0.5, "time_since_last": 10.2, "amt_ma_5": 100.5}
-}
-→ {"anomaly_score": 0.72, "is_anomaly": true, "latency_ms": 18}
-```
-
-**Batch prediction:**
-```bash
-POST /predict_batch
-{"transactions": [{...}, {...}]}
-```
-
-**Health & Metrics:**
-```bash
-GET /health
-GET /metrics
-```
-
-## Extending the Framework
-
-Add custom components in 3 steps:
-
-**1. Custom Dataset Adapter:**
-```python
-from adapters.dataset_adapter import DatasetAdapter
-
-class MyAdapter(DatasetAdapter):
-    def load(self, config):
-        return data, target, features
-```
-
-**2. Custom Feature Extractor:**
-```python
-from feature_extractors.extractors import FeatureExtractor
-
-class MyFeature(FeatureExtractor):
-    def extract(self, data, params):
-        return data
-```
-
-**3. Custom Model:**
-```python
-from models.base_model import AnomalyModel
-
-class MyModel(AnomalyModel):
-    def fit(self, X, y=None):
-        return self
-    def predict(self, X):
-        return scores  # 0-1 range
-```
-
-See **[CUSTOMIZATION.md](CUSTOMIZATION.md)** for detailed extension guide with examples.
-
-## Deployment
-
-**Local:**
-```bash
-python train.py && python serve.py
-```
-
-**Docker Compose:**
-```bash
-docker-compose up -d  # MLflow + API + optional Kafka
-```
-
-**Kubernetes:**
-```bash
-kubectl apply -f k8s/namespace-config.yaml
-kubectl apply -f k8s/inference-service.yaml
-```
-
-## Performance
-
-| Metric | Value |
-|--------|-------|
-| Single Inference | 15-30ms |
-| Batch (32 samples) | 50-80ms |
-| P99 Latency | <100ms |
-| Throughput | 100-200 txn/s/instance |
-
-## Use Cases
-
-Train on different datasets with minimal config:
-
-```bash
-# Credit Card Fraud (default)
-python train.py
-
-# Network Anomaly
-cp examples/config-network.yaml config.yaml && python train.py
-
-# IoT Sensors
-cp examples/config-iot.yaml config.yaml && python train.py
-
-# Synthetic (testing)
-cp examples/config-synthetic.yaml config.yaml && python train.py
-```
-
-## Documentation
-
-- **[CUSTOMIZATION.md](CUSTOMIZATION.md)** — Extend with custom components
-- **[IMPLEMENTATION.md](IMPLEMENTATION.md)** — Technical architecture & deployment
-- **[QUICKSTART.md](QUICKSTART.md)** — Step-by-step setup guide
-
-## Project Structure
-
-```
-├── adapters/              # Pluggable dataset loaders
-├── feature_extractors/    # Composable feature engineering
-├── models/                # Anomaly detection algorithms
-├── config.yaml            # Main configuration
-├── train.py               # Training pipeline
-├── serve.py               # FastAPI inference API
-├── examples/              # Config templates
-├── k8s/                   # Kubernetes manifests
-└── docker-compose.yml     # Local dev environment
-```
-
-## Monitoring
-
-- **MLflow UI**: http://localhost:5001 (experiments, metrics, model registry)
-- **API Health**: http://localhost:8080/health
-- **Metrics**: http://localhost:8080/metrics
-
-## Contributing
-
-See **[CUSTOMIZATION.md#contributing](CUSTOMIZATION.md)** for guidelines.
-
-## License
-
-MIT
+*Projet réalisé dans le cadre de ma formation ingénieur — ENSET Mohammedia*
+*Par **Abderrahmane Elouafi** · [LinkedIn](https://www.linkedin.com/in/abderrahmane-elouafi-43226736b/) · [Portfolio](https://my-first-porfolio-six.vercel.app/)*
